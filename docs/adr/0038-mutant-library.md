@@ -40,6 +40,8 @@ external entropy.
   feature is off and the selector is `None`.
 - Feature-powerset CI compiles the mutant-enabled configuration, so a hook
   cannot silently rot.
-- M15 and M20 currently survive because the existing farm and tests never
-  observe their planted behavior. They are reported as open items in
-  `docs/mutants.md` rather than being removed from the library.
+- Nine mutants are killed by farm seeds under 10,000. The other eleven are
+  killed by deterministic tests: the random fault model cannot produce a
+  middle-of-log corruption with a valid record behind it (M15), nor offer
+  the repair path an uncommitted peer to reject (M20). Both sites now have
+  contract tests, so no mutant survives with the feature enabled.

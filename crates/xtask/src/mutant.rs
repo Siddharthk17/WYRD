@@ -135,36 +135,45 @@ pub fn killer_for(id: MutantId) -> Option<Killer> {
             test_file: "membership_test",
             test_name: "test_config_change_refused_before_current_term_commit",
         }),
-        MutantId::M13 => Some(Killer::Farm {
-            seed: 13230,
-            profile: "kv",
-            detector: Detector::Invariant,
+        MutantId::M13 => Some(Killer::Test {
+            crate_name: "anvil-raft",
+            test_file: "membership_test",
+            test_name: "test_joint_election_needs_both_majorities",
         }),
         MutantId::M14 => Some(Killer::Test {
             crate_name: "anvil-kv",
             test_file: "kv_test",
             test_name: "test_kv_session_dedup_returns_cached_response",
         }),
-        MutantId::M15 | MutantId::M20 => None,
+        MutantId::M15 => Some(Killer::Test {
+            crate_name: "anvil-storage",
+            test_file: "engine_test",
+            test_name: "test_scan_recovery_classifies_mid_log_corruption",
+        }),
         MutantId::M16 => Some(Killer::Farm {
             seed: 4166,
             profile: "kv-storage",
             detector: Detector::Invariant,
         }),
-        MutantId::M17 => Some(Killer::Farm {
-            seed: 14755,
-            profile: "kv",
-            detector: Detector::Checker,
+        MutantId::M17 => Some(Killer::Test {
+            crate_name: "anvil-raft",
+            test_file: "core_test",
+            test_name: "test_check_quorum_step_down",
         }),
-        MutantId::M18 => Some(Killer::Farm {
-            seed: 16189,
-            profile: "kv",
-            detector: Detector::Invariant,
+        MutantId::M18 => Some(Killer::Test {
+            crate_name: "anvil-raft",
+            test_file: "core_test",
+            test_name: "test_prevote_keeps_term_when_a_leader_is_alive",
         }),
         MutantId::M19 => Some(Killer::Test {
             crate_name: "anvil-raft",
             test_file: "membership_test",
             test_name: "test_removed_node_does_not_campaign",
+        }),
+        MutantId::M20 => Some(Killer::Test {
+            crate_name: "anvil-sim",
+            test_file: "repair_protocol_test",
+            test_name: "test_repair_rejects_entries_without_committed_proof",
         }),
     }
 }

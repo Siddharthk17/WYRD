@@ -411,3 +411,35 @@ fn test_check_quorum_step_down() {
             .any(|r| r.current == Role::Follower)
     );
 }
+
+#[test]
+fn test_prevote_keeps_term_when_a_leader_is_alive() {
+    let mut follower = make_core(1, &[2, 3], 77);
+    let mut output = Output::new();
+    let leader = NodeId::new(2).expect("leader");
+
+    follower.step(
+        Input::Recv {
+            from: leader,
+            message: Message::HeartbeatRequest {
+                term: Term::from_raw(1),
+                leader_id: leader,
+                commit_index: LogIndex::from_raw(0),
+                read_context: None,
+            },
+        },
+        &mut output,
+    );
+    assert_eq!(follower.term(), Term::from_raw(1));
+
+    for _ in 0..30 {
+        follower.step(Input::Tick, &mut output);
+    }
+
+    assert_eq!(
+        follower.term(),
+        Term::from_raw(1),
+        "a pre-vote must not advance the term while a leader is alive"
+    );
+    assert_ne!(follower.role(), Role::Candidate);
+}
