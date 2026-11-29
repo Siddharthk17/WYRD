@@ -994,3 +994,57 @@ fn test_engine_term_at_tracks_staged_and_truncated_terms() {
         Some(Term::from_raw(3))
     );
 }
+
+#[test]
+fn test_scan_recovery_classifies_mid_log_corruption() {
+    let sector_size = SectorSize::Sector512;
+    let sector_len = sector_size.as_usize();
+
+    let mut hard_state_buf = vec![0u8; sector_len * 2];
+    let slot0 =
+        anvil_storage::HardStateSlot::new(0, 9, Term::from_raw(2), Some(NodeId::new(1).unwrap()));
+    slot0
+        .encode(sector_size, &mut hard_state_buf[..sector_len])
+        .unwrap();
+
+    let mut seg_buf = vec![0u8; 8192];
+    let seg_hdr = WalSegmentHeader::new(sector_size, 1, LogIndex::from_raw(1), Term::from_raw(0));
+    seg_hdr.encode(&mut seg_buf[..sector_len]).unwrap();
+
+    let mut crc = seg_hdr.header_crc;
+    let mut offset = sector_len;
+    let mut offsets = Vec::new();
+    for index in 1..=3u64 {
+        let entry = Entry {
+            index: LogIndex::from_raw(index),
+            term: Term::from_raw(1),
+            kind: EntryKind::Normal,
+            payload: Bytes::from(format!("mid-log-{index}")),
+        };
+        let frame = WalRecordFrame::from_entry(&entry, crc, 1, offset as u64);
+        let mut bytes = Vec::new();
+        frame.encode_frame(sector_size, &mut bytes);
+        seg_buf[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        offsets.push(offset);
+        crc = frame.crc32c;
+        offset += bytes.len();
+    }
+
+    // Corrupt the middle frame but leave the third structurally intact. A
+    // valid record ahead means the damage is not a tail torn by a crash.
+    let middle = offsets[1];
+    seg_buf[middle + 30] ^= 0xFF;
+
+    let recovered =
+        StorageEngine::scan_recovery(&hard_state_buf, &[(seg_hdr, &seg_buf)], sector_size).unwrap();
+
+    assert_eq!(recovered.log.entries.len(), 1);
+    assert_eq!(
+        recovered.log.classification,
+        LogRecoveryClassification::MidLogCorruption {
+            corrupt_index: LogIndex::from_raw(2),
+            corrupt_offset: middle as u64,
+        }
+    );
+    assert!(recovered.log.needs_repair());
+}
