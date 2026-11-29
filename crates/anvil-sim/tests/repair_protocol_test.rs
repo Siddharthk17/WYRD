@@ -110,3 +110,48 @@ fn test_repair_zero_index_ignored() {
     assert!(!cluster.is_node_needs_repair(follower));
     assert_eq!(cluster.nodes[&follower].repair_from(), None);
 }
+
+#[test]
+fn test_repair_rejects_entries_without_committed_proof() {
+    use anvil_types::{Entry, EntryKind, Term};
+    use std::collections::BTreeMap;
+
+    let expected = LogIndex::from_raw(7);
+    let entry = Entry {
+        index: expected,
+        term: Term::from_raw(2),
+        kind: EntryKind::Normal,
+        payload: Bytes::from_static(b"candidate"),
+    };
+
+    assert!(
+        !SimCluster::validate_repair_entry(
+            LogIndex::from_raw(6),
+            &entry,
+            None,
+            Some(LogIndex::from_raw(7))
+        ),
+        "an entry for the wrong index is not a repair source"
+    );
+    assert!(
+        !SimCluster::validate_repair_entry(expected, &entry, None, None),
+        "an entry with no committed proof must be rejected"
+    );
+    assert!(
+        !SimCluster::validate_repair_entry(expected, &entry, None, Some(LogIndex::from_raw(6))),
+        "a peer that has not committed the entry is not a repair source"
+    );
+
+    let mut archive = BTreeMap::new();
+    archive.insert(expected, (Term::from_raw(3), EntryKind::Normal, None));
+    assert!(
+        !SimCluster::validate_repair_entry(expected, &entry, Some(&archive), Some(expected)),
+        "the committed archive overrides a contradicting peer entry"
+    );
+
+    archive.insert(expected, (Term::from_raw(2), EntryKind::Normal, None));
+    assert!(
+        SimCluster::validate_repair_entry(expected, &entry, Some(&archive), None),
+        "an entry that matches the committed archive is valid"
+    );
+}

@@ -601,9 +601,10 @@ impl SimCluster {
             .retain(|node, _| live_set.contains(node));
     }
 
-    /// Retires sim nodes once the committed config has dropped them and the
-    /// joint gate has closed. An expired intent is discarded so a rejected
-    /// removal does not leave a node sidelined forever.
+    /// Drops pending-removal intents once the committed config has dropped
+    /// the node and the joint gate has closed. The simulator keeps the node
+    /// itself: a stale peer may still be named by a config another node has
+    /// not seen, and deleting it would make that quorum impossible to form.
     fn retire_removed_nodes(&mut self) {
         let now = self.current_tick;
         let mut retire = Vec::new();
@@ -2053,7 +2054,7 @@ impl SimCluster {
                 kind: *kind,
                 payload: payload.clone().unwrap_or_default(),
             };
-            return Self::validate_repair_entry(node_id, repair_from, &entry, archive, None)
+            return Self::validate_repair_entry(repair_from, &entry, archive, None)
                 .then_some(entry);
         }
         let mut best: Option<(LogIndex, Entry)> = None;
@@ -2063,9 +2064,6 @@ impl SimCluster {
                 || self.is_node_needs_repair(*peer_id)
                 || self.is_node_refused_start(*peer_id)
             {
-                continue;
-            }
-            if core.commit_index() < repair_from {
                 continue;
             }
             let Some(entry) = core.log().entry_at(repair_from) else {
@@ -2080,8 +2078,7 @@ impl SimCluster {
             best = Some((core.commit_index(), entry.clone()));
         }
         best.and_then(|(commit, entry)| {
-            Self::validate_repair_entry(node_id, repair_from, &entry, archive, Some(commit))
-                .then_some(entry)
+            Self::validate_repair_entry(repair_from, &entry, archive, Some(commit)).then_some(entry)
         })
     }
 
@@ -2090,8 +2087,8 @@ impl SimCluster {
     /// cover the index; otherwise the peer must have committed the entry,
     /// which makes it branch truth by leader completeness. Peer bytes are
     /// untrusted input: a mismatch rejects the entry instead of crashing.
-    fn validate_repair_entry(
-        _node_id: NodeId,
+    #[doc(hidden)]
+    pub fn validate_repair_entry(
         expected: LogIndex,
         entry: &Entry,
         archive: Option<&CommittedArchive>,
