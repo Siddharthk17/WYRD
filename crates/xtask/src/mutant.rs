@@ -90,10 +90,10 @@ pub fn killer_for(id: MutantId) -> Option<Killer> {
             profile: "kv",
             detector: Detector::Invariant,
         }),
-        MutantId::M02 => Some(Killer::Farm {
-            seed: 3524,
-            profile: "kv-storage",
-            detector: Detector::Liveness,
+        MutantId::M02 => Some(Killer::Test {
+            crate_name: "anvil-raft",
+            test_file: "core_test",
+            test_name: "test_vote_response_waits_for_hard_state",
         }),
         MutantId::M03 => Some(Killer::Farm {
             seed: 927,

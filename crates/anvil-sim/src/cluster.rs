@@ -103,6 +103,9 @@ fn propose_config_inner(
     let Some(leader) = cluster.leader() else {
         return false;
     };
+    if !cluster.config_has_live_quorum(&voters) {
+        return false;
+    }
     let before = cluster.nodes.get(&leader).map(|core| {
         (
             core.membership_voters(),
@@ -501,6 +504,18 @@ impl SimCluster {
         self.trace_line(format!("{node_id:?} removed from the cluster"));
     }
 
+    /// True when a voter set can still reach a majority from nodes that
+    /// exist and can start. A config that drops every surviving voter into
+    /// a minority can never commit its own `LeaveJoint`, so the nemesis
+    /// refuses to propose it instead of wedging the cluster.
+    fn config_has_live_quorum(&self, voters: &[NodeId]) -> bool {
+        let live = voters
+            .iter()
+            .filter(|node| self.nodes.contains_key(node) && !self.is_node_refused_start(**node))
+            .count();
+        live > voters.len() / 2
+    }
+
     /// Returns voters and learners in the leader's applied config, or all
     /// live nodes when there is no leader.
     #[must_use]
@@ -577,6 +592,7 @@ impl SimCluster {
                 }
             }
         }
+        self.schedule_dead_voter_replacements();
         if let Some(intent) = self.reconfig.pending.first().cloned() {
             if self.try_reconfig_op(&intent.op) {
                 self.reconfig.pending.remove(0);
@@ -599,6 +615,52 @@ impl SimCluster {
         self.reconfig
             .catchup_ticks
             .retain(|node, _| live_set.contains(node));
+    }
+
+    /// Replaces voters whose disk can never start again. Leaving a dead `id`
+    /// in the voter set can make every future quorum impossible: joint
+    /// consensus still demands a majority of the old config, including the
+    /// dead node. Week 6 requires a fresh `NodeId` for lost storage, so the
+    /// nemesis schedules a replace as soon as a restart is refused.
+    fn schedule_dead_voter_replacements(&mut self) {
+        let Some(leader) = self.leader() else {
+            return;
+        };
+        let voters = self
+            .nodes
+            .get(&leader)
+            .map_or_else(Vec::new, anvil_raft::RaftCore::membership_voters);
+        let now = self.current_tick;
+        for old in voters {
+            if !self.is_node_refused_start(old)
+                || self.reconfig.pending_replace.is_some_and(|(dead, _)| dead == old)
+                || self.reconfig.pending.iter().any(|intent| {
+                    matches!(intent.op, ReconfigOp::Replace { old: dead, .. } if dead == old)
+                })
+            {
+                continue;
+            }
+            let highest = self
+                .nodes
+                .keys()
+                .chain(self.storage.keys())
+                .map(|id| id.get())
+                .max()
+                .unwrap_or(0);
+            let Some(new) = anvil_types::NodeId::new(highest.saturating_add(1)) else {
+                continue;
+            };
+            self.reconfig.pending.insert(
+                0,
+                PendingReconfig {
+                    op: ReconfigOp::Replace { old, new },
+                    deadline: now + 300,
+                },
+            );
+            self.trace_line(format!(
+                "{old:?} refused start; scheduled replacement {new:?}"
+            ));
+        }
     }
 
     /// Drops pending-removal intents once the committed config has dropped

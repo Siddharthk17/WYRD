@@ -611,7 +611,15 @@ fn heal_step(
     cluster.heal_all();
     cluster.repair_step(Some(archive));
     cluster.drive_reconfig();
-    for id in node_ids.iter().copied() {
+    // Added nodes are not in the seed's initial node set. Their storage
+    // survives a crash even while the volatile core is gone, so include it
+    // here or a promoted voter stays down forever after one fault.
+    let recoverable: std::collections::BTreeSet<NodeId> = node_ids
+        .iter()
+        .copied()
+        .chain(cluster.storage.keys().copied())
+        .collect();
+    for id in recoverable {
         if cluster.is_paused(id) {
             cluster.resume_node(id);
         }

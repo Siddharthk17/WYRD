@@ -7,8 +7,8 @@ no selector exists. The production server does not depend on `anvil-sim`, so
 the feature is unreachable from `anvild`; `cargo xtask ci` checks that.
 
 A mutant is killed when a safety gate fires with it enabled and the same run
-passes without it. Nine killers are farm seeds, which exercise the full
-reconfiguration nemesis. Eleven are deterministic tests that reach sites the
+passes without it. Eight killers are farm seeds, which exercise the full
+reconfiguration nemesis. Twelve are deterministic tests that reach sites the
 random fault model cannot reach: M15 needs a middle-of-log corruption with a
 valid record behind it, and M20 needs an uncommitted repair source. Every
 farm seed is below 10,000; the median first-detection seed is 40.
@@ -20,7 +20,7 @@ the whole matrix and exits nonzero if any mutant survives.
 | Id | Planted bug | Killer | Detector |
 |----|-------------|--------|----------|
 | M01 | Commit previous-term entries by counting replicas | `kv` seed 0 | invariant |
-| M02 | Vote response before hard state is persisted | `kv-storage` seed 3524 | liveness |
+| M02 | Vote response before hard state is persisted | `anvil-raft/core_test:test_vote_response_waits_for_hard_state` | unit test |
 | M03 | Follower acks an append before it is persisted | `kv` seed 927 | invariant |
 | M04 | Leader counts its own match before it is persisted | `anvil-raft/core_test:test_leader_propose_and_parallel_persist_contract` | unit test |
 | M05 | ReadIndex skips leadership confirmation | `kv` seed 0 | checker |
@@ -41,7 +41,10 @@ the whole matrix and exits nonzero if any mutant survives.
 | M20 | Repair accepts an unverified entry | `anvil-sim/repair_protocol_test:test_repair_rejects_entries_without_committed_proof` | unit test |
 
 Farm killer seeds are the first failing seeds found in a 0..20,000 sweep
-whose control run passes. All recorded farm seeds are under 10,000. Test
+whose control run passes. All recorded farm seeds are under 10,000. M02's
+farm killer was retired after the simulator recovery changes made that seed
+pass with the mutation enabled; its persistence contract is now checked
+directly. Test
 killers run the named test with `ANVIL_MUTANT=ID` and then with
 `ANVIL_MUTANT=none`; only a fail/pass pair counts as a kill.
 

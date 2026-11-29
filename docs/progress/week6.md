@@ -71,6 +71,15 @@ feature is unreachable from `anvild`.
 - Repair validation is the single gate for peer entries: a peer with an
   entry but no commit proof can no longer be chosen implicitly, and the
   validator is covered by a direct contract test.
+- A learner that is behind the entry which promotes it may answer a
+  candidate whose log is strictly ahead. This breaks the deadlock between
+  the newest-log node (which needs the learner's vote) and an older-log node
+  (which needs the newest-log node's vote). Seeds 196527, 383722 and 468790
+  recovered.
+- The nemesis refuses to propose a config whose voters cannot reach a
+  majority from nodes that still exist, schedules a fresh-id replacement for
+  voters whose restart was refused, and restarts dynamically added nodes
+  during heal. Seeds 18855 and 91679 recovered.
 
 ## 2. Exit-Gate Commands and Real Output
 
@@ -79,21 +88,28 @@ All commands were run in this session on the 12-core i5-12450H host.
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`:
   no errors.
-- `cargo nextest run --workspace`: **600 passed, 3 skipped**.
+- `cargo nextest run --workspace`: **602 passed, 3 skipped**.
 - `cargo test --doc --workspace`: ok, 0 failed.
 - `cargo xtask tlc`: base and reconfig positive models clean on 3 seeds;
   negative model violates `SerializedConfig` as expected; `29.66 s`.
 - `cargo xtask determinism`: `ALL 10 SEEDS PASSED`, in-process, out-of-process
   and golden hashes match.
-- `cargo xtask mutant all`: **20 killed, 0 survived**. Nine farm killers have
-  first-detection seeds 0, 0, 0, 17, 40, 927, 1608, 3524 and 4166 (median
-  40); eleven deterministic tests cover the sites the random fault model does
-  not reach. Full output is in `/tmp/opencode/week6-fix/mutants-all.txt`.
+- `cargo xtask mutant all`: **20 killed, 0 survived** after replacing M02's
+  farm killer with a persistence contract test. Eight farm killers have
+  first-detection seeds 0, 0, 0, 17, 40, 927, 1608 and 4166; twelve
+  deterministic tests cover the sites the random fault model does not reach.
+  Full output is in `/tmp/opencode/week6-pr/mutants-final.txt`.
 - `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv` with no mutant:
   **0 failures**, 100,000 seeds, all faults and the reconfiguration nemesis
   enabled.
+- `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv-storage
+  --require-sometimes-coverage`: **10 failures** at seeds 8758, 20092,
+  23693, 28955, 41430, 51594, 73454, 74312, 75313 and 79931. The failures
+  are post-heal liveness stalls where a config change or permanent storage
+  loss leaves no reachable quorum. Full output is in
+  `/tmp/opencode/week6-pr/kvs100k-c.jsonl`.
 - `cargo llvm-cov nextest --workspace --summary-only`: `anvil-raft/src/core.rs`
-  line coverage 96.50 percent, above the 95 percent floor. The hand-authored
+  line coverage 96.71 percent, above the 95 percent floor. The hand-authored
   mutation score is 20/20 (100 percent), above the 88 percent floor.
 - 500,000-seed `kv` and `kv-storage` farms: see section 5.
 
@@ -112,8 +128,20 @@ allocation was added to a steady-state path by these fixes.
 - ADR 0037 replication from unknown leaders.
 - ADR 0038 hand-authored mutant library.
 
-## 5. Open Items
+## 5. Open Items and Why the Exit Gate Is Not Green
 
-The two 500,000-seed farms from the exit gate are running against this tree.
-Their result and the exact command output will be recorded here before the
-gate is claimed. Until then the 500,000-seed gate is not claimed as passing.
+1. **The `kv-storage` farm is not clean.** Ten seeds in 0..100000 stall
+   after heal. Two distinct causes are visible in traces: a joint config
+   whose new voter did not receive the entry and a voter whose restart was
+   permanently refused. Both leave no reachable quorum. A safe repair needs
+   an out-of-band forced reconfiguration modeled in the simulator; that is
+   not implemented, so the 500,000-seed gate is not claimed. The earlier
+   attempt to elect from an uncommitted joint's old voters was reverted
+   because it broke `ElectionSafety` and `LeaderCompleteness`; safety is not
+   traded for liveness.
+2. **The 500,000-seed negative control was not rerun** after these fixes.
+   The earlier run failed at seeds 196527, 383722 and 468790 (kv) and was
+   stopped before the `kv-storage` leg. Those three seeds now pass.
+3. **Full `cargo xtask ci` was not run end to end.** Its component gates
+   above were run individually. The fuzz smoke, cargo deny, cargo audit,
+   instruction benchmark and geiger legs were not re-run in this session.
