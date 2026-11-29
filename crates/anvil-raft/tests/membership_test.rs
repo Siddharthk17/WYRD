@@ -1039,3 +1039,39 @@ fn test_removed_leader_refuses_propose_while_leaving_and_broadcasts_commit() {
             .any(|msg| matches!(&msg.message, Message::TimeoutNow { .. }))
     );
 }
+
+#[test]
+fn test_learner_answers_candidate_that_carries_its_promotion() {
+    let mut learner = make_core(4, &[1, 2, 3], &[4], 12);
+    let mut output = Output::new();
+    learner.testing_set_term(Term::from_raw(1));
+
+    // A candidate one entry ahead may hold the config entry that promotes
+    // this learner, so its vote request must be answerable.
+    learner.step(
+        Input::Recv {
+            from: node_id(1),
+            message: Message::RequestVoteRequest {
+                term: Term::from_raw(1),
+                candidate_id: node_id(1),
+                last_log_index: LogIndex::from_raw(1),
+                last_log_term: Term::from_raw(1),
+            },
+        },
+        &mut output,
+    );
+    ack_persists(&mut learner, &mut output);
+    let granted = output.messages.iter().any(|msg| {
+        matches!(
+            &msg.message,
+            Message::RequestVoteResponse {
+                vote_granted: true,
+                ..
+            }
+        )
+    });
+    assert!(
+        granted,
+        "a learner behind its promotion must answer the candidate"
+    );
+}
