@@ -11,6 +11,7 @@ use anvil_raft::{
     RecoveredState, Role,
 };
 use anvil_types::{ClusterConfig, ClusterId, EntryKind, LogIndex, NodeId, Term, config_entry};
+use bytes::Bytes;
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 use std::collections::BTreeSet;
@@ -900,4 +901,141 @@ fn test_stale_config_accepts_replication_from_unknown_leader() {
     );
     assert_eq!(follower.term(), term_before);
     assert!(output.messages.is_empty());
+}
+
+#[test]
+fn test_consecutive_reconfig_does_not_clear_new_joint_state() {
+    let mut follower = make_core(2, &[1, 3], &[], 7);
+    let mut output = Output::new();
+
+    let cfg1 = ClusterConfig::new(vec![node_id(1), node_id(2), node_id(3)], vec![node_id(4)])
+        .expect("valid cfg1");
+    let enter1 = config_entry(
+        EntryKind::EnterJoint,
+        LogIndex::from_raw(1),
+        Term::from_raw(1),
+        &cfg1,
+    );
+    let leave1 = config_entry(
+        EntryKind::LeaveJoint,
+        LogIndex::from_raw(2),
+        Term::from_raw(1),
+        &cfg1,
+    );
+    follower.step(
+        Input::Recv {
+            from: node_id(3),
+            message: Message::AppendEntriesRequest {
+                term: Term::from_raw(1),
+                leader_id: node_id(3),
+                prev_log_index: LogIndex::from_raw(0),
+                prev_log_term: Term::from_raw(0),
+                entries: vec![enter1.clone(), leave1.clone()],
+                leader_commit: LogIndex::from_raw(1),
+            },
+        },
+        &mut output,
+    );
+    ack_persists(&mut follower, &mut output);
+
+    // Leader committed leave1 (index 2) and proposed a second EnterJoint (index 3)
+    // replacing node 2 with node 4.
+    let cfg2 =
+        ClusterConfig::new(vec![node_id(1), node_id(3), node_id(4)], vec![]).expect("valid cfg2");
+    let enter2 = config_entry(
+        EntryKind::EnterJoint,
+        LogIndex::from_raw(3),
+        Term::from_raw(1),
+        &cfg2,
+    );
+    output.clear();
+    follower.step(
+        Input::Recv {
+            from: node_id(3),
+            message: Message::AppendEntriesRequest {
+                term: Term::from_raw(1),
+                leader_id: node_id(3),
+                prev_log_index: LogIndex::from_raw(2),
+                prev_log_term: Term::from_raw(1),
+                entries: vec![enter2.clone()],
+                leader_commit: LogIndex::from_raw(2),
+            },
+        },
+        &mut output,
+    );
+    ack_persists(&mut follower, &mut output);
+
+    assert!(
+        follower.in_joint(),
+        "committing prior LeaveJoint must not clear the subsequent EnterJoint"
+    );
+    assert_eq!(
+        follower.membership_voters(),
+        vec![node_id(1), node_id(2), node_id(3), node_id(4)]
+    );
+
+    // Recovery from the same log and commit index must preserve the active joint state.
+    let recovered = RecoveredState {
+        current_term: Term::from_raw(1),
+        voted_for: None,
+        commit_index: LogIndex::from_raw(2),
+        entries: vec![enter1, leave1, enter2],
+    };
+    let restarted = RaftCore::new(
+        make_config(2, &[1, 3], &[]),
+        recovered,
+        ChaCha8Rng::seed_from_u64(7),
+    );
+    assert!(restarted.in_joint());
+    assert_eq!(
+        restarted.membership_voters(),
+        vec![node_id(1), node_id(2), node_id(3), node_id(4)]
+    );
+}
+
+#[test]
+fn test_removed_leader_refuses_propose_while_leaving_and_broadcasts_commit() {
+    let (mut leader, mut output) = elect_and_settle();
+    leader.step(
+        Input::ProposeConfig {
+            voters: vec![node_id(2), node_id(3)],
+            learners: vec![],
+        },
+        &mut output,
+    );
+    let enter = leader.last_log_index();
+    ack_persists(&mut leader, &mut output);
+    output.clear();
+    ack_from(&mut leader, &mut output, &[2, 3], enter);
+    let leave = leader.last_log_index();
+    ack_persists(&mut leader, &mut output);
+
+    // While LeaveJoint removing this leader is pending, new proposals are
+    // refused so the leader does not grow an un-replicated tail past leave.
+    let before_last = leader.last_log_index();
+    output.clear();
+    leader.step(
+        Input::Propose {
+            payload: Bytes::from_static(b"after-leave"),
+        },
+        &mut output,
+    );
+    assert_eq!(leader.last_log_index(), before_last);
+    assert!(output.persist_ops.is_empty());
+
+    // When LeaveJoint commits, the leader broadcasts the commit index before
+    // handing off with TimeoutNow and stepping down.
+    output.clear();
+    ack_from(&mut leader, &mut output, &[2, 3], leave);
+    assert_eq!(leader.role(), Role::Follower);
+    assert!(output.messages.iter().any(|msg| matches!(
+        &msg.message,
+        Message::HeartbeatRequest { commit_index, .. } if *commit_index >= leave
+    )));
+    assert!(
+        output
+            .messages
+            .iter()
+            .any(|msg| matches!(&msg.message, Message::TimeoutNow { .. }))
+    );
 }

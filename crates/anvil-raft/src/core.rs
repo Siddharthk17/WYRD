@@ -558,6 +558,7 @@ impl RaftCore {
                 });
                 self.learners = learners;
                 self.pending_config = Some(entry.index);
+                self.leave_index = None;
             }
             EntryKind::LeaveJoint => {
                 self.voters = config.voters().to_vec();
@@ -605,6 +606,10 @@ impl RaftCore {
         }
         if let Some(leave) = self.leave_index
             && leave <= commit
+            && self
+                .joint
+                .as_ref()
+                .is_none_or(|joint| joint.enter_index < leave)
         {
             self.joint = None;
             self.leave_index = None;
@@ -859,7 +864,13 @@ impl RaftCore {
                     self.send_snapshot_chunk(peer, output);
                 }
 
+                // A leader holding an uncommitted config entry must not
+                // stand down for lost quorum contact: the entry may name a
+                // voter that has not received it yet, and a new election
+                // would need that voter's vote. The majority side can still
+                // replace this leader with a higher term at any time.
                 if self.config.check_quorum
+                    && self.pending_config.is_none()
                     && self.election_elapsed_ticks >= self.config.election_timeout_ticks
                     && !is(MutantId::M17)
                 {
@@ -1178,7 +1189,10 @@ impl RaftCore {
     }
 
     fn handle_propose(&mut self, payload: Bytes, output: &mut Output) {
-        if self.role != Role::Leader || self.lead_transferee.is_some() {
+        if self.role != Role::Leader
+            || self.lead_transferee.is_some()
+            || self.removed_after.is_some()
+        {
             return;
         }
 
@@ -1329,6 +1343,7 @@ impl RaftCore {
             return;
         }
         sometimes!(output.sometimes_hits, "raft.config.stepdown.removed");
+        self.broadcast_heartbeat(output);
         if let Some(&heir) = self
             .voters
             .iter()
