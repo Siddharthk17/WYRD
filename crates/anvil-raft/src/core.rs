@@ -684,6 +684,13 @@ impl RaftCore {
         if is(MutantId::M19) || self.is_effective_voter(self.config.node_id) {
             return true;
         }
+        if self.learners.contains(&self.config.node_id) {
+            // A learner is behind the entry that promotes it. It may answer
+            // a candidate whose log is strictly ahead: that candidate can
+            // hold the promotion, and counts this vote only if its own
+            // config names this node a voter.
+            return candidate_last > self.log.last_index();
+        }
         self.removed_after
             .is_some_and(|(leave, _)| candidate_last >= leave)
     }

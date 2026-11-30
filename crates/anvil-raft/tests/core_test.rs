@@ -443,3 +443,58 @@ fn test_prevote_keeps_term_when_a_leader_is_alive() {
     );
     assert_ne!(follower.role(), Role::Candidate);
 }
+
+#[test]
+fn test_vote_response_waits_for_hard_state() {
+    let mut follower = make_core(1, &[2, 3], 88);
+    let mut output = Output::new();
+    let candidate = NodeId::new(2).expect("candidate");
+
+    follower.step(
+        Input::Recv {
+            from: candidate,
+            message: Message::RequestVoteRequest {
+                term: Term::from_raw(1),
+                candidate_id: candidate,
+                last_log_index: LogIndex::from_raw(0),
+                last_log_term: Term::from_raw(0),
+            },
+        },
+        &mut output,
+    );
+
+    assert!(
+        output
+            .persist_ops
+            .iter()
+            .any(|op| matches!(op, PersistOp::HardState { .. })),
+        "the vote must be persisted"
+    );
+    assert!(
+        !output.messages.iter().any(|msg| matches!(
+            &msg.message,
+            Message::RequestVoteResponse {
+                vote_granted: true,
+                ..
+            }
+        )),
+        "the grant must not leave the node before the vote reaches disk"
+    );
+
+    for token in output
+        .persist_ops
+        .iter()
+        .map(PersistOp::token)
+        .collect::<Vec<_>>()
+    {
+        output.clear();
+        follower.step(Input::Persisted { token }, &mut output);
+    }
+    assert!(output.messages.iter().any(|msg| matches!(
+        &msg.message,
+        Message::RequestVoteResponse {
+            vote_granted: true,
+            ..
+        }
+    )));
+}

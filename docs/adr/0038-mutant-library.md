@@ -40,7 +40,7 @@ external entropy.
   feature is off and the selector is `None`.
 - Feature-powerset CI compiles the mutant-enabled configuration, so a hook
   cannot silently rot.
-- Nine mutants are killed by farm seeds under 10,000. The other eleven are
+- Eight mutants are killed by farm seeds under 10,000. The other twelve are
   killed by deterministic tests: the random fault model cannot produce a
   middle-of-log corruption with a valid record behind it (M15), nor offer
   the repair path an uncommitted peer to reject (M20). Both sites now have

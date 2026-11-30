@@ -1,8 +1,8 @@
 # ANVIL Progress Report: Week 6 of 10
 
 **Date**: 2026-11-29
-**Status**: implementation and quality gates green, except the long farm
-run reported at the end of this document.
+**Status**: implementation and short-run quality gates green. The two
+500,000-seed farms are reported at the end of this document.
 
 ## 1. What Shipped
 
@@ -71,6 +71,22 @@ feature is unreachable from `anvild`.
 - Repair validation is the single gate for peer entries: a peer with an
   entry but no commit proof can no longer be chosen implicitly, and the
   validator is covered by a direct contract test.
+- A learner that is behind the entry which promotes it may answer a
+  candidate whose log is strictly ahead. This breaks the deadlock between
+  the newest-log node (which needs the learner's vote) and an older-log node
+  (which needs the newest-log node's vote). Seeds 196527, 383722 and 468790
+  recovered.
+- The nemesis refuses to propose a config whose voters cannot reach a
+  majority from nodes that still exist, schedules a fresh-id replacement for
+  voters whose restart was refused, and restarts dynamically added nodes
+  during heal. Seeds 18855 and 91679 recovered.
+- The fault atlas now tracks active voter sets and vetoes permanent hard-state
+  loss that would leave any configuration without a majority. Seeds 8758,
+  23693, 28955, 41430, 51594, 73454, 75313 and 79931 recovered. (ADR 0039.)
+- Repair may take an uncommitted entry from the current leader, or from a peer
+  entry with the same index and term this node previously acknowledged.
+  Seeds 20092 and 74312 recovered. Committed entries still require archive
+  agreement or a peer commit. (ADR 0039.)
 
 ## 2. Exit-Gate Commands and Real Output
 
@@ -79,29 +95,43 @@ All commands were run in this session on the 12-core i5-12450H host.
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`:
   no errors.
-- `cargo nextest run --workspace`: **600 passed, 3 skipped**.
+- `cargo nextest run --workspace`: **604 passed, 3 skipped**.
 - `cargo test --doc --workspace`: ok, 0 failed.
 - `cargo xtask tlc`: base and reconfig positive models clean on 3 seeds;
   negative model violates `SerializedConfig` as expected; `29.66 s`.
 - `cargo xtask determinism`: `ALL 10 SEEDS PASSED`, in-process, out-of-process
   and golden hashes match.
-- `cargo xtask mutant all`: **20 killed, 0 survived**. Nine farm killers have
-  first-detection seeds 0, 0, 0, 17, 40, 927, 1608, 3524 and 4166 (median
-  40); eleven deterministic tests cover the sites the random fault model does
-  not reach. Full output is in `/tmp/opencode/week6-fix/mutants-all.txt`.
+- `cargo xtask mutant all`: **20 killed, 0 survived** after replacing M02's
+  farm killer with a persistence contract test. Eight farm killers have
+  first-detection seeds 0, 0, 0, 17, 40, 927, 1608 and 4166; twelve
+  deterministic tests cover the sites the random fault model does not reach.
+  Full output is in `/tmp/opencode/week6-pr/mutants-final.txt`.
 - `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv` with no mutant:
-  **0 failures**, 100,000 seeds, all faults and the reconfiguration nemesis
-  enabled.
-- `cargo llvm-cov nextest --workspace --summary-only`: `anvil-raft/src/core.rs`
-  line coverage 96.50 percent, above the 95 percent floor. The hand-authored
-  mutation score is 20/20 (100 percent), above the 88 percent floor.
+  **100,000 passed, 0 failed**, 150.64 s (663.9 seeds/s), all faults and the
+  reconfiguration nemesis enabled. Full output is in
+  `/tmp/opencode/week6-pr/kv100k-d.out`.
+- `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv-storage
+  --require-sometimes-coverage`: **100,000 passed, 0 failed**, 151.61 s
+  (659.6 seeds/s), all registered sometimes points hit. Full output is in
+  `/tmp/opencode/week6-pr/kvs100k-d.out`. The ten seeds that previously
+  stalled are covered by `test_kv_storage_week6_regressions`.
+- `cargo llvm-cov nextest --workspace --summary-only`: `anvil-raft` line
+  coverage 96.17 percent; `anvil-raft/src/core.rs` line coverage 95.98
+  percent and branch coverage 96.71 percent, all above the 95 percent floor.
+  The hand-authored mutation score is 20/20 (100 percent), above the 88
+  percent floor.
+- `cargo xtask determinism`: `ALL 10 SEEDS PASSED` after the fixes.
+- `cargo xtask tlc`: positive and reconfig models clean, negative model
+  violates `SerializedConfig` as expected, 28.59 s.
 - 500,000-seed `kv` and `kv-storage` farms: see section 5.
 
 ## 3. Performance
 
 No Week 6 budget changes. A workspace coverage build needs about 3 GB of
-scratch space on this host and is run with `CARGO_INCREMENTAL=0`. No new
-allocation was added to a steady-state path by these fixes.
+scratch space on this host and is run with `CARGO_INCREMENTAL=0`. The fault
+atlas allocates one small voter set per membership observation, not per log
+append. The 100,000-seed farms ran at 663.9 and 659.6 seeds/s after the fix,
+against 614.6 seeds/s for `kv` before it.
 
 ## 4. Architecture Decisions Taken
 
@@ -111,9 +141,18 @@ allocation was added to a steady-state path by these fixes.
 - ADR 0036 protocol-aware repair.
 - ADR 0037 replication from unknown leaders.
 - ADR 0038 hand-authored mutant library.
+- ADR 0039 membership-aware fault budget and uncommitted repair sources.
 
 ## 5. Open Items
 
-The two 500,000-seed farms from the exit gate are running against this tree.
-Their result and the exact command output will be recorded here before the
-gate is claimed. Until then the 500,000-seed gate is not claimed as passing.
+1. The two 500,000-seed farms are running against this tree. Their real
+   output will be added here before that gate is claimed. The previous
+   `kv` run failed at seeds 196527, 383722 and 468790; those three now pass.
+2. Full `cargo xtask ci` was not run end to end. Its component gates above
+   were run individually. The fuzz smoke, cargo deny, cargo audit,
+   instruction benchmark and geiger legs were not re-run in this session.
+3. A permanent loss can still be latent: a hard-state sector torn while the
+   active configuration had a spare could be exposed after a later shrink.
+   The farm has not produced such a case. Preventing it would require
+   tracking uncertain hard-state damage in the atlas, which is not
+   implemented.

@@ -74,6 +74,22 @@ fn test_kv_storage_seeds_linearizable_and_convergent() {
 }
 
 #[test]
+fn test_kv_storage_week6_regressions() {
+    // Each seed pinned a liveness stall found by the 100,000-seed
+    // kv-storage farm: a joint transition whose new majority became
+    // unreachable, mid-log repair with no committed source, and a
+    // permanent loss in a two- or one-voter configuration.
+    for seed in [8758u64, 20092, 74312, 75313] {
+        let (history, audit) = run_kv_seed_with_storage(seed, false);
+        assert!(audit, "storage seed {seed} failed convergence audit");
+        assert!(
+            check_history(&history).is_ok(),
+            "storage seed {seed} history failed linearizability"
+        );
+    }
+}
+
+#[test]
 fn test_kv_farm_entry_points_are_clean() {
     let farm = anvil_sim::run_kv_farm(8, 2, false);
     assert!(farm.is_clean());
