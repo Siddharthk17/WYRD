@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use anvil_check::check_history;
-use anvil_sim::{SimCluster, run_kv_seed, run_kv_seed_with_storage};
+use anvil_sim::{SimCluster, run_kv_seed, run_kv_seed_with_stats, run_kv_seed_with_storage};
 
 #[test]
 fn test_kv_seed_is_linearizable_and_convergent() {
@@ -80,12 +80,18 @@ fn test_kv_storage_week6_regressions() {
     // unreachable, mid-log repair with no committed source, and a
     // permanent loss in a two- or one-voter configuration.
     for seed in [8758u64, 20092, 74312, 75313] {
-        let (history, audit) = run_kv_seed_with_storage(seed, false);
+        let (history, audit, stats) = run_kv_seed_with_stats(seed, true);
         assert!(audit, "storage seed {seed} failed convergence audit");
         assert!(
             check_history(&history).is_ok(),
             "storage seed {seed} history failed linearizability"
         );
+        if seed == 20092 || seed == 74312 {
+            let repair = stats.sometimes.iter().any(|(name, hits)| {
+                *hits > 0 && (*name == "sim.repair.cleared" || *name == "raft.repair.enter")
+            });
+            assert!(repair, "seed {seed} no longer exercises protocol repair");
+        }
     }
 }
 
