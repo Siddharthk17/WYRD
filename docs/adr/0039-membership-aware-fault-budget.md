@@ -22,20 +22,26 @@ node could not rejoin until the entry committed. Seed 20092 exposed the
 other side: a leader crashed with an uncommitted suffix, and the only peer
 holding the corrupt index was a follower, not the next leader.
 
+A stale node is never deleted from the simulator while a committed config may
+still name it. Selecting one config by term and log index would let that node
+replace the active config in the atlas with its older, larger one.
+
 ## Decision
 
 1. The atlas tracks the voter sets currently in force. The simulator
-   publishes them from the most advanced live node and includes both sides
-   of any joint transition observed on a live node. A permanent hard-state
-   loss is allowed only when every configuration that names the node still
-   has a majority of its voters after excluding the node and every node
-   already known to have lost hard state. Before the first observation the
-   fixed `N - Q` budget remains in force.
-2. Repair may source an uncommitted entry from two places: the current
-   leader's log, or a peer whose entry has the same index and term as an
-   entry this node previously acknowledged. The first is the branch the
-   leader is trying to commit. The second is identical by Raft log matching,
-   because at most one entry exists for an index and term. Every committed
+   publishes every normal voter set held by a live node and both sides of
+   any joint transition observed on a live node. Keeping all of them makes
+   a stale larger set a constraint rather than a replacement for the
+   smaller active set. A permanent hard-state loss is allowed only when
+   every configuration that names the node still has a majority of its
+   voters after excluding the node and every node already known to have
+   lost hard state. Before the first observation the fixed `N - Q` budget
+   remains in force.
+2. Repair may source an uncommitted entry only when a peer holds the same
+   index and term as an entry this node previously acknowledged. At most
+   one entry exists for an index and term, and Raft log matching makes its
+   whole prefix identical, so the repaired log cannot become a fork. A peer
+   that merely holds an uncommitted entry is not a source. Every committed
    index still passes `validate_repair_entry`, which requires archive
    agreement or a peer commit covering the index.
 3. The liveness checks and the farm profiles are unchanged. Faults still
@@ -50,8 +56,12 @@ holding the corrupt index was a follower, not the next leader.
 - A joint transition can complete when the only missing entry is still
   uncommitted, and a crashed leader can recover its own acknowledged suffix
   from a follower.
-- An implanted uncommitted entry may later be overwritten by a new leader.
-  That is normal Raft behavior for an uncommitted suffix; no committed entry
-  is replaced.
-- The atlas now allocates one small voter set per active configuration on
-  membership observations, not on every log append.
+- An implanted uncommitted entry is identical to the one this node already
+  acknowledged. A new leader may still overwrite it; no committed entry is
+  replaced.
+- The guarantee covers confirmed permanent losses. A hard-state sector torn
+  while the configuration still had a spare is not tracked as latent damage;
+  a later shrink can expose it. That gap is an open item in the Week 6
+  report.
+- The atlas is refreshed once per tick and immediately on a config proposal.
+  Each refresh allocates small voter sets and discards them when unchanged.
