@@ -35,11 +35,16 @@ struct AtlasState {
     /// entry has committed yet.
     corrupted: BTreeMap<LogIndex, BTreeSet<NodeId>>,
     /// Nodes whose hard state is unrecoverably lost (refused restart).
-    /// Hard state has no redundant copies elsewhere, so at most `N - Q`
-    /// nodes may lose it: a second permanent loss would leave no electable
-    /// quorum for any future term. Recorded at refusal time, when the
-    /// loss is certain, never speculatively at fault time.
+    /// Hard state has no redundant copies elsewhere, so a permanent loss
+    /// must leave every active configuration with a surviving majority.
+    /// Recorded at refusal time, when the loss is certain, never
+    /// speculatively at fault time.
     hard_state_dead: BTreeSet<NodeId>,
+    /// Voter sets of the configurations currently in force. A joint
+    /// transition contributes both the old and the new set: both need a
+    /// majority for the transition to finish. Empty until the first
+    /// membership observation, when the fixed `N - Q` budget applies.
+    configs: Vec<BTreeSet<NodeId>>,
     /// Whether the atlas is in permissive mode (allows all faults without veto).
     permissive: bool,
     /// Counter of vetoed corruption attempts to uphold survivability.
@@ -68,6 +73,7 @@ impl StorageFaultAtlas {
                 valid_copies: BTreeMap::new(),
                 corrupted: BTreeMap::new(),
                 hard_state_dead: BTreeSet::new(),
+                configs: Vec::new(),
                 permissive: false,
                 vetoed_corruptions: 0,
                 allowed_corruptions: 0,
@@ -88,6 +94,7 @@ impl StorageFaultAtlas {
                 valid_copies: BTreeMap::new(),
                 corrupted: BTreeMap::new(),
                 hard_state_dead: BTreeSet::new(),
+                configs: Vec::new(),
                 permissive: true,
                 vetoed_corruptions: 0,
                 allowed_corruptions: 0,
@@ -165,15 +172,48 @@ impl StorageFaultAtlas {
         self.lock().hard_state_dead.insert(node_id);
     }
 
-    /// Returns whether hard state on `node_id` may be destroyed. At most
-    /// `N - Q` nodes may lose it; beyond that no quorum could ever elect
-    /// again. Nodes with no other dead peer are always allowed, so fault
-    /// pressure is unchanged until the first permanent loss.
+    /// Replaces the configurations the survivability rule must preserve.
+    /// The caller passes one voter set per configuration in force; a joint
+    /// transition passes its old and new sets. Empty sets are ignored.
+    pub fn observe_configs(&self, configs: Vec<BTreeSet<NodeId>>) {
+        let mut configs: Vec<BTreeSet<NodeId>> = configs
+            .into_iter()
+            .filter(|config| !config.is_empty())
+            .collect();
+        configs.sort();
+        configs.dedup();
+        if configs.is_empty() {
+            return;
+        }
+        let mut state = self.lock();
+        if state.configs != configs {
+            state.configs = configs;
+        }
+    }
+
+    /// Returns whether hard state on `node_id` may be destroyed. When the
+    /// active configurations are known, every configuration that contains
+    /// the node must keep a majority of its voters after this loss. Without
+    /// that observation, at most `N - Q` nodes may lose hard state: beyond
+    /// that no quorum could ever elect again.
     #[must_use]
     pub fn can_lose_hard_state(&self, node_id: NodeId) -> bool {
         let state = self.lock();
         if state.permissive {
             return true;
+        }
+        if !state.configs.is_empty() {
+            return state.configs.iter().all(|config| {
+                if !config.contains(&node_id) {
+                    return true;
+                }
+                let quorum = (config.len() / 2) + 1;
+                let survivors = config
+                    .iter()
+                    .filter(|&&node| node != node_id && !state.hard_state_dead.contains(&node))
+                    .count();
+                survivors >= quorum
+            });
         }
         let others_dead = state
             .hard_state_dead
@@ -289,6 +329,39 @@ mod tests {
         assert!(!atlas.can_corrupt_entry(node2, idx));
         assert!(!atlas.can_corrupt_entry(node3, idx));
         assert_eq!(atlas.vetoed_corruptions(), 2);
+    }
+
+    #[test]
+    fn test_atlas_hard_state_respects_active_configs() {
+        let atlas = StorageFaultAtlas::new(3);
+        let node1 = NodeId::new(1).unwrap();
+        let node2 = NodeId::new(2).unwrap();
+        let node3 = NodeId::new(3).unwrap();
+
+        // A three-voter configuration survives one permanent loss.
+        atlas.observe_configs(vec![[node1, node2, node3].into_iter().collect()]);
+        assert!(atlas.can_lose_hard_state(node1));
+
+        // A two-voter configuration cannot survive either loss, even
+        // though the original cluster had a spare node.
+        atlas.observe_configs(vec![[node1, node2].into_iter().collect()]);
+        assert!(!atlas.can_lose_hard_state(node1));
+        assert!(!atlas.can_lose_hard_state(node2));
+
+        // A joint transition needs both majorities. Removing node3 leaves
+        // the old set with a majority after losing node3, but losing node2
+        // breaks the new set.
+        atlas.observe_configs(vec![
+            [node1, node2, node3].into_iter().collect(),
+            [node1, node2].into_iter().collect(),
+        ]);
+        assert!(atlas.can_lose_hard_state(node3));
+        assert!(!atlas.can_lose_hard_state(node2));
+
+        // A loss already recorded drains the survivor count.
+        atlas.record_hard_state_dead(node3);
+        assert!(!atlas.can_lose_hard_state(node1));
+        assert!(!atlas.can_lose_hard_state(node2));
     }
 
     #[test]

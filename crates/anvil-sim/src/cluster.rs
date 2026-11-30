@@ -14,8 +14,8 @@ use crate::network::SimNetwork;
 use crate::raft_invariants::{InvariantViolation, RaftInvariantChecker};
 use crate::rng::{DetRng, derive_component_seed};
 use anvil_raft::{
-    Input, Message, Output, RaftConfig, RaftCore, ReceivedSnapshot, RecoveredState, Role,
-    SnapshotChunkData, SnapshotRequest,
+    Input, MembershipEvent, Message, Output, RaftConfig, RaftCore, ReceivedSnapshot,
+    RecoveredState, Role, SnapshotChunkData, SnapshotRequest,
 };
 use anvil_storage::{
     Device, DeviceOp, EngineInput, EngineOutput, FileId, HardStateSlot, LogRecoveryClassification,
@@ -508,6 +508,43 @@ impl SimCluster {
     /// exist and can start. A config that drops every surviving voter into
     /// a minority can never commit its own `LeaveJoint`, so the nemesis
     /// refuses to propose it instead of wedging the cluster.
+    /// Publishes the voter sets currently in force to the fault atlas so a
+    /// permanent hard-state loss cannot take the last majority of a live
+    /// configuration. Joint transitions expose both sides: both must keep a
+    /// majority for the transition to complete. The most advanced live node
+    /// supplies the normal configuration; a joint seen on any live node is
+    /// kept as well, because a lagging follower may still be catching up to
+    /// the transition.
+    fn refresh_atlas_configs(&self) {
+        let Some(atlas) = &self.fault_atlas else {
+            return;
+        };
+        let mut configs: Vec<BTreeSet<NodeId>> = Vec::new();
+        let mut best: Option<(Term, LogIndex, Vec<NodeId>)> = None;
+        for (id, core) in &self.nodes {
+            if self.is_node_crashed(*id) || self.is_node_refused_start(*id) {
+                continue;
+            }
+            let snapshot = core.membership_snapshot();
+            if let Some(joint) = snapshot.joint {
+                configs.push(joint.old_voters.into_iter().collect());
+                configs.push(joint.new_voters.into_iter().collect());
+            } else {
+                let key = (core.term(), core.last_log_index());
+                if best
+                    .as_ref()
+                    .is_none_or(|(term, last, _)| key > (*term, *last))
+                {
+                    best = Some((key.0, key.1, snapshot.voters));
+                }
+            }
+        }
+        if let Some((_, _, voters)) = best {
+            configs.push(voters.into_iter().collect());
+        }
+        atlas.observe_configs(configs);
+    }
+
     fn config_has_live_quorum(&self, voters: &[NodeId]) -> bool {
         let live = voters
             .iter()
@@ -877,6 +914,7 @@ impl SimCluster {
     /// 3. Evaluates online invariants across all nodes.
     pub fn tick(&mut self) {
         self.current_tick = self.current_tick.saturating_add(1);
+        self.refresh_atlas_configs();
 
         // Device completions are timestamped on each device's own clock, so the
         // cluster carries the tick forward before any node steps.
@@ -911,6 +949,7 @@ impl SimCluster {
         }
 
         self.deliver_due_messages();
+        self.refresh_atlas_configs();
     }
 
     /// Advances the cluster by `n` ticks.
@@ -1097,8 +1136,17 @@ impl SimCluster {
             .append(&mut self.output_scratch.sometimes_hits);
         fresh_reads.append(&mut self.output_scratch.completed_reads);
         let member_events = std::mem::take(&mut self.output_scratch.membership_events);
+        let config_changed = member_events.iter().any(|event| {
+            matches!(
+                event,
+                MembershipEvent::Proposed { .. } | MembershipEvent::AutoLeave { .. }
+            )
+        });
         for event in member_events {
             self.trace_line(format!("{node_id:?} membership {event:?}"));
+        }
+        if config_changed {
+            self.refresh_atlas_configs();
         }
         self.stash_snapshot_outputs(node_id);
 
@@ -2119,7 +2167,16 @@ impl SimCluster {
             return Self::validate_repair_entry(repair_from, &entry, archive, None)
                 .then_some(entry);
         }
-        let mut best: Option<(LogIndex, Entry)> = None;
+        let leader = self.leader();
+        let own_term = self.storage.get(&node_id).and_then(|storage| {
+            storage
+                .acknowledged_entries
+                .iter()
+                .find(|(index, _)| *index == repair_from)
+                .map(|(_, term)| *term)
+        });
+        let mut committed: Option<(LogIndex, Entry)> = None;
+        let mut uncommitted: Option<Entry> = None;
         for (peer_id, core) in &self.nodes {
             if *peer_id == node_id
                 || self.is_node_crashed(*peer_id)
@@ -2131,17 +2188,33 @@ impl SimCluster {
             let Some(entry) = core.log().entry_at(repair_from) else {
                 continue;
             };
-            if best
-                .as_ref()
-                .is_some_and(|(best_commit, _)| *best_commit >= core.commit_index())
-            {
+            if core.commit_index() >= repair_from {
+                if committed
+                    .as_ref()
+                    .is_some_and(|(best_commit, _)| *best_commit >= core.commit_index())
+                {
+                    continue;
+                }
+                committed = Some((core.commit_index(), entry.clone()));
                 continue;
             }
-            best = Some((core.commit_index(), entry.clone()));
+            // An uncommitted entry is safe to implant only when it is
+            // provably the entry this node already acknowledged (same index
+            // and term, so log matching makes the bytes identical), or when
+            // the current leader supplies its own log. Anything else could
+            // be a stale fork and is left to normal replication.
+            let trusted =
+                leader == Some(*peer_id) || own_term.is_some_and(|term| entry.term == term);
+            if trusted && uncommitted.is_none() {
+                uncommitted = Some(entry.clone());
+            }
         }
-        best.and_then(|(commit, entry)| {
-            Self::validate_repair_entry(repair_from, &entry, archive, Some(commit)).then_some(entry)
-        })
+        if let Some((commit, entry)) = committed
+            && Self::validate_repair_entry(repair_from, &entry, archive, Some(commit))
+        {
+            return Some(entry);
+        }
+        uncommitted
     }
 
     /// Validates a fetched repair entry before it touches disk. The index
