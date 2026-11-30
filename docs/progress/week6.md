@@ -123,7 +123,10 @@ All commands were run in this session on the 12-core i5-12450H host.
 - `cargo xtask determinism`: `ALL 10 SEEDS PASSED` after the fixes.
 - `cargo xtask tlc`: positive and reconfig models clean, negative model
   violates `SerializedConfig` as expected, 28.59 s.
-- 500,000-seed `kv` and `kv-storage` farms: see section 5.
+- `anvil-sim farm --seeds 0..500000 --jobs 12 --profile kv`:
+  **500,000 passed, 0 failed**, 830.93 s (601.7 seeds/s), 63.15 simulated
+  hours. Full output is in `/tmp/opencode/week6-pr/kv500k-final.out`.
+- 500,000-seed `kv-storage` farm: see section 5.
 
 ## 3. Performance
 
@@ -145,9 +148,10 @@ against 614.6 seeds/s for `kv` before it.
 
 ## 5. Open Items
 
-1. The two 500,000-seed farms are running against this tree. Their real
-   output will be added here before that gate is claimed. The previous
-   `kv` run failed at seeds 196527, 383722 and 468790; those three now pass.
+1. The 500,000-seed `kv-storage` farm is running against this tree. Its real
+   output will be added here before that gate is claimed. The 500,000-seed
+   `kv` farm passed with 0 failures, including the three seeds (196527,
+   383722 and 468790) that failed before the learner-vote fix.
 2. Full `cargo xtask ci` was not run end to end. Its component gates above
    were run individually. The fuzz smoke, cargo deny, cargo audit,
    instruction benchmark and geiger legs were not re-run in this session.
