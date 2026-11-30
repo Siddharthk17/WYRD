@@ -348,6 +348,16 @@ mod tests {
         assert!(!atlas.can_lose_hard_state(node1));
         assert!(!atlas.can_lose_hard_state(node2));
 
+        // A stale larger set does not displace the smaller active one when
+        // both are published together.
+        atlas.observe_configs(vec![
+            [node1, node2, node3].into_iter().collect(),
+            [node1, node2].into_iter().collect(),
+        ]);
+        assert!(!atlas.can_lose_hard_state(node1));
+        assert!(!atlas.can_lose_hard_state(node2));
+        assert!(atlas.can_lose_hard_state(node3));
+
         // A joint transition needs both majorities. Removing node3 leaves
         // the old set with a majority after losing node3, but losing node2
         // breaks the new set.
