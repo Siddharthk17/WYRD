@@ -54,10 +54,11 @@ from peers with validation, and clears the flag.
 
 ## Addendum
 
-ADR 0039 widens the source rule for entries that are not committed: the
-current leader's own log, or a peer entry matching an index and term this
-node previously acknowledged. Committed indexes still require archive
-agreement or a peer commit covering the index.
+ADR 0039 widens the source rule for entries that are not committed: a peer
+entry matching an index and term this node previously acknowledged. Log
+matching makes that entry and its prefix identical to the lost one. A peer
+that merely holds an uncommitted entry is not a source. Committed indexes
+still require archive agreement or a peer commit covering the index.
 
 ## Consequences
 

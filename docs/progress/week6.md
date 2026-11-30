@@ -83,10 +83,11 @@ feature is unreachable from `anvild`.
 - The fault atlas now tracks active voter sets and vetoes permanent hard-state
   loss that would leave any configuration without a majority. Seeds 8758,
   23693, 28955, 41430, 51594, 73454, 75313 and 79931 recovered. (ADR 0039.)
-- Repair may take an uncommitted entry from the current leader, or from a peer
-  entry with the same index and term this node previously acknowledged.
-  Seeds 20092 and 74312 recovered. Committed entries still require archive
-  agreement or a peer commit. (ADR 0039.)
+- Repair may take an uncommitted entry only from a peer whose index and term
+  match an entry this node previously acknowledged. Log matching makes the
+  entry and its prefix identical to the lost one. Seeds 20092 and 74312
+  recovered. Committed entries still require archive agreement or a peer
+  commit. (ADR 0039.)
 
 ## 2. Exit-Gate Commands and Real Output
 
@@ -107,7 +108,7 @@ All commands were run in this session on the 12-core i5-12450H host.
   deterministic tests cover the sites the random fault model does not reach.
   Full output is in `/tmp/opencode/week6-pr/mutants-final.txt`.
 - `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv` with no mutant:
-  **100,000 passed, 0 failed**, 150.64 s (663.9 seeds/s), all faults and the
+  **100,000 passed, 0 failed**, 196.59 s (508.7 seeds/s), all faults and the
   reconfiguration nemesis enabled. Full output is in
   `/tmp/opencode/week6-pr/kv100k-d.out`.
 - `anvil-sim farm --seeds 0..100000 --jobs 12 --profile kv-storage
@@ -123,7 +124,9 @@ All commands were run in this session on the 12-core i5-12450H host.
 - `cargo xtask determinism`: `ALL 10 SEEDS PASSED` after the fixes.
 - `cargo xtask tlc`: positive and reconfig models clean, negative model
   violates `SerializedConfig` as expected, 28.59 s.
-- 500,000-seed `kv` and `kv-storage` farms: see section 5.
+- 500,000-seed `kv` and `kv-storage` farms: see section 5. An earlier
+  `kv` run passed 500,000 seeds, but it predates the final safety review
+  changes and is not claimed as the gate result.
 
 ## 3. Performance
 
@@ -145,9 +148,11 @@ against 614.6 seeds/s for `kv` before it.
 
 ## 5. Open Items
 
-1. The two 500,000-seed farms are running against this tree. Their real
-   output will be added here before that gate is claimed. The previous
-   `kv` run failed at seeds 196527, 383722 and 468790; those three now pass.
+1. Both 500,000-seed farms are rerunning against the final tree after code
+   review tightened the atlas and repair source rules. Their real output
+   will be added here before that gate is claimed. An earlier `kv` run
+   passed 500,000 seeds, including the three seeds (196527, 383722 and
+   468790) that failed before the learner-vote fix.
 2. Full `cargo xtask ci` was not run end to end. Its component gates above
    were run individually. The fuzz smoke, cargo deny, cargo audit,
    instruction benchmark and geiger legs were not re-run in this session.

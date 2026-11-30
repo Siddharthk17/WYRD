@@ -504,23 +504,17 @@ impl SimCluster {
         self.trace_line(format!("{node_id:?} removed from the cluster"));
     }
 
-    /// True when a voter set can still reach a majority from nodes that
-    /// exist and can start. A config that drops every surviving voter into
-    /// a minority can never commit its own `LeaveJoint`, so the nemesis
-    /// refuses to propose it instead of wedging the cluster.
     /// Publishes the voter sets currently in force to the fault atlas so a
     /// permanent hard-state loss cannot take the last majority of a live
-    /// configuration. Joint transitions expose both sides: both must keep a
-    /// majority for the transition to complete. The most advanced live node
-    /// supplies the normal configuration; a joint seen on any live node is
-    /// kept as well, because a lagging follower may still be catching up to
-    /// the transition.
+    /// configuration. Every live node contributes its normal voter set, and
+    /// a joint transition contributes both sides. Removed nodes are not
+    /// deleted from the simulator, so a stale larger set must remain a
+    /// constraint alongside the smaller active one rather than replace it.
     fn refresh_atlas_configs(&self) {
         let Some(atlas) = &self.fault_atlas else {
             return;
         };
         let mut configs: Vec<BTreeSet<NodeId>> = Vec::new();
-        let mut best: Option<(Term, LogIndex, Vec<NodeId>)> = None;
         for (id, core) in &self.nodes {
             if self.is_node_crashed(*id) || self.is_node_refused_start(*id) {
                 continue;
@@ -530,21 +524,16 @@ impl SimCluster {
                 configs.push(joint.old_voters.into_iter().collect());
                 configs.push(joint.new_voters.into_iter().collect());
             } else {
-                let key = (core.term(), core.last_log_index());
-                if best
-                    .as_ref()
-                    .is_none_or(|(term, last, _)| key > (*term, *last))
-                {
-                    best = Some((key.0, key.1, snapshot.voters));
-                }
+                configs.push(snapshot.voters.into_iter().collect());
             }
-        }
-        if let Some((_, _, voters)) = best {
-            configs.push(voters.into_iter().collect());
         }
         atlas.observe_configs(configs);
     }
 
+    /// True when a voter set can still reach a majority from nodes that
+    /// exist and can start. A config that drops every surviving voter into
+    /// a minority can never commit its own `LeaveJoint`, so the nemesis
+    /// refuses to propose it instead of wedging the cluster.
     fn config_has_live_quorum(&self, voters: &[NodeId]) -> bool {
         let live = voters
             .iter()
@@ -914,7 +903,6 @@ impl SimCluster {
     /// 3. Evaluates online invariants across all nodes.
     pub fn tick(&mut self) {
         self.current_tick = self.current_tick.saturating_add(1);
-        self.refresh_atlas_configs();
 
         // Device completions are timestamped on each device's own clock, so the
         // cluster carries the tick forward before any node steps.
@@ -2147,10 +2135,11 @@ impl SimCluster {
         true
     }
 
-    /// Finds a validated copy of the missing entry. Prefers the committed
-    /// archive (never compacted); otherwise requires a live peer whose
-    /// commit covers the entry, which makes it branch truth by leader
-    /// completeness.
+    /// Finds a validated copy of the missing entry. The committed archive
+    /// wins first, then a live peer that committed the entry, then an
+    /// uncommitted peer entry matching an index and term this node already
+    /// acknowledged. Log matching makes that last entry identical to the
+    /// one the node lost.
     fn repair_source(
         &self,
         node_id: NodeId,
@@ -2167,11 +2156,11 @@ impl SimCluster {
             return Self::validate_repair_entry(repair_from, &entry, archive, None)
                 .then_some(entry);
         }
-        let leader = self.leader();
         let own_term = self.storage.get(&node_id).and_then(|storage| {
             storage
                 .acknowledged_entries
                 .iter()
+                .rev()
                 .find(|(index, _)| *index == repair_from)
                 .map(|(_, term)| *term)
         });
@@ -2199,13 +2188,13 @@ impl SimCluster {
                 continue;
             }
             // An uncommitted entry is safe to implant only when it is
-            // provably the entry this node already acknowledged (same index
-            // and term, so log matching makes the bytes identical), or when
-            // the current leader supplies its own log. Anything else could
-            // be a stale fork and is left to normal replication.
-            let trusted =
-                leader == Some(*peer_id) || own_term.is_some_and(|term| entry.term == term);
-            if trusted && uncommitted.is_none() {
+            // provably the entry this node already acknowledged. At most one
+            // entry exists for an index and term, and log matching makes its
+            // whole prefix identical, so the repaired log cannot become a
+            // fork. A peer that merely has an uncommitted entry is not a
+            // source: its prefix may have overwritten this node's prefix in
+            // a later term.
+            if uncommitted.is_none() && own_term.is_some_and(|term| entry.term == term) {
                 uncommitted = Some(entry.clone());
             }
         }
@@ -2242,8 +2231,9 @@ impl SimCluster {
     }
 
     /// Rewrites corrupt frames in the node's WAL files from validated peer
-    /// data, re-chaining CRCs. Only committed entries are implanted, so the
-    /// bytes are branch truth wherever they land. Skips files that do not
+    /// data, re-chaining CRCs. Sources are committed entries or uncommitted
+    /// entries this node already acknowledged, so the bytes cannot form a
+    /// fork with the surviving prefix. Skips files that do not
     /// need repair; aborts a file on the first frame no peer can supply.
     /// Returns true when at least one frame was rewritten and the repaired
     /// files re-scan clean.
@@ -2377,7 +2367,7 @@ impl SimCluster {
     }
 
     /// Repairs one segment file in place, replacing undecodable frames with
-    /// committed peer entries and rebuilding an undecodable header from
+    /// validated peer entries and rebuilding an undecodable header from
     /// known constants, the first frame, and peer terms. A frame that
     /// decodes but disagrees with the committed archive is a stale fork
     /// the repair must not preserve: implanting only the corrupt tail
