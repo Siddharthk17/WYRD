@@ -52,6 +52,13 @@ from peers with validation, and clears the flag.
   follower whose disk shrank can never be re-replicated and a phantom
   commit can count the lost suffix. Lowering is always conservative.
 
+## Addendum
+
+ADR 0039 widens the source rule for entries that are not committed: the
+current leader's own log, or a peer entry matching an index and term this
+node previously acknowledged. Committed indexes still require archive
+agreement or a peer commit covering the index.
+
 ## Consequences
 
 - A repair node stays a follower, tracks the leader, and converges its
