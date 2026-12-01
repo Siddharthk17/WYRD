@@ -27,6 +27,9 @@ pub enum CodecError {
     #[error("unknown frame type: {0}")]
     UnknownFrameType(u16),
 
+    #[error("unknown peer channel kind: {0}")]
+    UnknownChannelKind(u8),
+
     #[error("unknown entry kind discriminant: {0}")]
     UnknownEntryKind(u8),
 

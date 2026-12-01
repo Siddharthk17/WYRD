@@ -8,6 +8,7 @@ pub mod config;
 pub mod entry;
 pub mod ids;
 pub mod mutants;
+pub mod peer_codec;
 
 pub use codec::{
     CODEC_VERSION_1, CodecError, FRAME_MAGIC, Frame, FrameHeader, FrameType, MAX_FRAME_PAYLOAD_LEN,
@@ -21,6 +22,11 @@ pub use config::{
 };
 pub use entry::{Entry, EntryKind};
 pub use ids::{ClusterId, GroupId, LogIndex, NodeId, SeqNo, SessionId, Term, ZeroNodeIdError};
+pub use peer_codec::{
+    MAX_PEER_BATCH_MESSAGES, MAX_PEER_HELLO_GROUPS, PEER_FRAME_HEADER_LEN, PEER_FRAME_MAGIC,
+    PEER_PROTOCOL_VERSION_1, PeerChannelKind, PeerFrame, PeerFrameHeader, PeerFrameKind, PeerHello,
+    decode_message_batch, encode_message_batch,
+};
 
 /// Marks a rare protocol path for farm coverage tracking.
 ///

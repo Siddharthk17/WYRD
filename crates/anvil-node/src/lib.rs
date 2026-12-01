@@ -8,11 +8,24 @@
 //! deliver messages, submit persistence operations to a `Device`, and feed
 //! completions back. The simulator and the production server share this code.
 
-use anvil_kv::{KvCommand, KvConfig, KvResponse, KvStore, SnapshotPolicy};
-use anvil_raft::{
-    Input, Output, PersistOp, RaftConfig, RaftCore, ReadIndexResult, ReceivedSnapshot, Role,
-    SnapshotChunkData,
+pub mod record;
+pub mod runtime;
+pub mod wire;
+
+pub use record::{RECORD_MAGIC, RECORD_VERSION_1, RecordedInit, RecordedStep};
+pub use runtime::{
+    ApplyEngine, ConsensusInput, ConsensusNode, ConsensusOutput, NodeEnv, PreparedSnapshot,
+    encode_kv_command, rng_from_env,
 };
+pub use wire::{
+    ConfigReject, MembershipEvent, OutboundPeerMessage, PeerMessage, PersistOp, PersistToken,
+    RaftConfig, ReadIndexResult, ReceivedSnapshot, RecoveredState, Role, RoleChangeEvent,
+    SnapshotChunkData, SnapshotRequest, decode_peer_message, encode_peer_message,
+    is_bulk_peer_message, is_supersedable_heartbeat,
+};
+
+use anvil_kv::{KvCommand, KvConfig, KvResponse, KvStore, SnapshotPolicy};
+use anvil_raft::{Input, Output, RaftCore};
 use anvil_types::mutants::{MutantId, is};
 use anvil_types::{ClusterId, Entry, LogIndex, NodeId};
 use bytes::Bytes;
@@ -400,68 +413,12 @@ impl Node {
     }
 
     /// Submits a client write to the leader. Returns false when not leader.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn client_write(&mut self, write: NodeWrite, output: &mut NodeOutput) -> bool {
         if self.raft.role() != Role::Leader {
             return false;
         }
-        let mut buf = Vec::new();
-        let cmd = match write {
-            NodeWrite::RegisterSession => KvCommand::RegisterSession,
-            NodeWrite::ExpireSessions { up_to_tick } => KvCommand::ExpireSessions { up_to_tick },
-            NodeWrite::Put {
-                session,
-                seq,
-                acked,
-                key,
-                value,
-            } => KvCommand::Put {
-                session,
-                seq,
-                acked,
-                key,
-                value,
-            },
-            NodeWrite::Delete {
-                session,
-                seq,
-                acked,
-                key,
-            } => KvCommand::Delete {
-                session,
-                seq,
-                acked,
-                key,
-            },
-            NodeWrite::Cas {
-                session,
-                seq,
-                acked,
-                key,
-                expected_version,
-                value,
-            } => KvCommand::Cas {
-                session,
-                seq,
-                acked,
-                key,
-                expected_version,
-                value,
-            },
-            NodeWrite::Append {
-                session,
-                seq,
-                acked,
-                key,
-                value,
-            } => KvCommand::Append {
-                session,
-                seq,
-                acked,
-                key,
-                value,
-            },
-        };
-        cmd.encode(&mut buf);
+        let buf = encode_kv_command(&write);
         self.raft_output.clear();
         self.raft.step(
             Input::Propose {
